@@ -1,0 +1,54 @@
+// Template: sources.sc — Source Discovery
+// Usage: joern --script sources.sc <cpg.bin> | python ../scripts/extract_json.py --stdin
+// Adapt source patterns based on Pre-Phase framework detection.
+
+import io.shiftleft.semanticcpg.language._
+import upickle.default._
+
+@main def main() = {
+  case class SourceInfo(category: String, code: String, method: String,
+    methodFullName: String, line: Int, filename: String)
+  implicit val rw: ReadWriter[SourceInfo] = macroRW
+
+  val servletParams = cpg.call.methodFullName(
+    "javax.servlet.http.HttpServletRequest.getParameter:java.lang.String(java.lang.String)"
+  ).map(c => SourceInfo("servlet-parameter", c.code, c.method.fullName,
+    c.methodFullName, c.lineNumber.map(_.toInt).getOrElse(-1),
+    c.file.name.l.headOption.getOrElse(""))).l
+
+  val servletHeaders = cpg.call.methodFullName(
+    "javax.servlet.http.HttpServletRequest.getHeader:.*"
+  ).map(c => SourceInfo("servlet-header", c.code, c.method.fullName,
+    c.methodFullName, c.lineNumber.map(_.toInt).getOrElse(-1),
+    c.file.name.l.headOption.getOrElse(""))).l
+
+  val springParams = cpg.parameter.where(_.annotation.name(".*RequestParam.*"))
+    .map(p => SourceInfo("spring-requestparam", p.code, p.method.fullName,
+      p.method.fullName, p.lineNumber.map(_.toInt).getOrElse(-1),
+      p.file.name.l.headOption.getOrElse(""))).l
+
+  val springBody = cpg.parameter.where(_.annotation.name(".*RequestBody.*"))
+    .map(p => SourceInfo("spring-requestbody", p.code, p.method.fullName,
+      p.method.fullName, p.lineNumber.map(_.toInt).getOrElse(-1),
+      p.file.name.l.headOption.getOrElse(""))).l
+
+  val springPathVar = cpg.parameter.where(_.annotation.name(".*PathVariable.*"))
+    .map(p => SourceInfo("spring-pathvariable", p.code, p.method.fullName,
+      p.method.fullName, p.lineNumber.map(_.toInt).getOrElse(-1),
+      p.file.name.l.headOption.getOrElse(""))).l
+
+  val multipartFiles = cpg.parameter.typeFullName(".*MultipartFile.*")
+    .map(p => SourceInfo("multipart-file", p.code, p.method.fullName,
+      p.method.fullName, p.lineNumber.map(_.toInt).getOrElse(-1),
+      p.file.name.l.headOption.getOrElse(""))).l
+
+  val inputStreams = cpg.call.methodFullName(
+    "javax.servlet.ServletRequest.getInputStream:.*"
+  ).map(c => SourceInfo("servlet-inputstream", c.code, c.method.fullName,
+    c.methodFullName, c.lineNumber.map(_.toInt).getOrElse(-1),
+    c.file.name.l.headOption.getOrElse(""))).l
+
+  val allSources = servletParams ++ servletHeaders ++ springParams ++
+    springBody ++ springPathVar ++ multipartFiles ++ inputStreams
+  println(write(allSources, indent = 2))
+}

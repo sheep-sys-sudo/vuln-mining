@@ -1,0 +1,81 @@
+// Template: dataflow.sc — Tiered Data Flow Extraction
+// Usage: joern --script dataflow.sc <cpg.bin> | python ../scripts/extract_json.py --stdin
+// CRITICAL: Inline all sink queries directly — do NOT use helper functions with Traversal[?] params.
+
+import io.shiftleft.semanticcpg.language._
+import upickle.default._
+
+@main def main() = {
+  case class NodeInfo(code: String, method: String, line: Int, filename: String)
+  case class FlowResult(id: String, sourceCategory: String, sourceTier: String,
+    sinkCategory: String, source: NodeInfo, sink: NodeInfo,
+    path: List[String], confidence: String)
+  implicit val nodeRW: ReadWriter[NodeInfo] = macroRW
+  implicit val flowRW: ReadWriter[FlowResult] = macroRW
+
+  var flowId = 0
+  var allFlows = List.empty[FlowResult]
+
+  // ---- Source Tiers (adapt to detected framework) ----
+  def sourceL1 = cpg.call.methodFullName("javax.servlet.ServletRequest.getInputStream:.*") ++
+    cpg.call.methodFullName("javax.servlet.ServletRequest.getReader:.*") ++
+    cpg.parameter.where(_.annotation.name(".*RequestBody.*"))
+
+  def sourceL2 = cpg.call.methodFullName(
+    "javax.servlet.http.HttpServletRequest.getParameter:java.lang.String(java.lang.String)") ++
+    cpg.call.methodFullName("javax.servlet.http.HttpServletRequest.getHeader:.*") ++
+    cpg.parameter.where(_.annotation.name(".*RequestParam.*")) ++
+    cpg.parameter.where(_.annotation.name(".*PathVariable.*")) ++
+    cpg.parameter.where(_.annotation.name(".*RequestHeader.*"))
+
+  def sourceL3 = cpg.call.methodFullName(".*getIdParameter.*") ++
+    cpg.call.methodFullName(".*getIntParameter.*") ++
+    cpg.call.methodFullName(".*getBoolParameter.*")
+
+  // ---- Sink definitions (INLINE each category) ----
+  def sinkCmd = cpg.call.methodFullName("java.lang.Runtime.exec:.*") ++
+    cpg.call.methodFullName("java.lang.ProcessBuilder.start:.*")
+  def sinkSql = cpg.call.methodFullName("java.sql.Statement.executeQuery:.*") ++
+    cpg.call.methodFullName("java.sql.Statement.execute:.*") ++
+    cpg.call.methodFullName("java.sql.Statement.executeUpdate:.*")
+  def sinkSsrf = cpg.call.methodFullName("java.net.URL.openConnection:.*") ++
+    cpg.call.methodFullName("org.springframework.web.client.RestTemplate.exchange:.*")
+  def sinkExpr = cpg.call.methodFullName("javax.script.ScriptEngine.eval:.*") ++
+    cpg.call.methodFullName("org.springframework.expression.Expression.getValue:.*")
+  def sinkDeser = cpg.call.methodFullName("java.io.ObjectInputStream.readObject:.*") ++
+    cpg.call.methodFullName("com.alibaba.fastjson.JSON.parseObject:.*")
+
+  // ---- Run reachableByFlows for each (sinkCategory, tier) pairing ----
+  def runPair(snkCat: String, tier: String, srcCat: String): Unit = {
+    val curSource = tier match {
+      case "L1" => sourceL1; case "L2" => sourceL2; case "L3" => sourceL3
+    }
+    val curSink = snkCat match {
+      case "command-injection" => sinkCmd; case "sql-injection" => sinkSql
+      case "ssrf" => sinkSsrf; case "expression-injection" => sinkExpr
+      case "deserialization" => sinkDeser
+    }
+    curSink.reachableByFlows(curSource).foreach { p =>
+      flowId += 1
+      val e = p.elements.l
+      allFlows = allFlows :+ FlowResult(
+        s"flow-$flowId", srcCat, tier, snkCat,
+        NodeInfo(e.headOption.map(_.code).getOrElse("?"), "",
+          e.headOption.flatMap(_.lineNumber.map(_.toInt)).getOrElse(-1), ""),
+        NodeInfo(e.lastOption.map(_.code).getOrElse("?"), "",
+          e.lastOption.flatMap(_.lineNumber.map(_.toInt)).getOrElse(-1), ""),
+        e.map(n => s"${n.label}: ${n.code.take(150)}").l,
+        if (e.size <= 5) "high" else if (e.size <= 10) "medium" else "low"
+      )
+    }
+  }
+
+  for (snk <- List("command-injection", "sql-injection", "ssrf",
+                   "expression-injection", "deserialization")) {
+    runPair(snk, "L1", s"L1-raw-input-$snk")
+    runPair(snk, "L2", s"L2-param-$snk")
+    runPair(snk, "L3", s"L3-coerced-$snk")
+  }
+
+  println(write(allFlows, indent = 2))
+}

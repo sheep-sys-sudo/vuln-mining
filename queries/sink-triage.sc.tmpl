@@ -1,0 +1,42 @@
+// Template: sink-triage.sc — HTTP Reachability for Blind Spot Sinks
+// Usage: joern --script sink-triage.sc <cpg.bin> | python ../scripts/extract_json.py --stdin
+// Run BEFORE manual audit to eliminate CLI/installer/internal sinks.
+
+import io.shiftleft.semanticcpg.language._
+import upickle.default._
+
+@main def main() = {
+  case class SinkTriage(code: String, line: Int, filename: String, methodName: String,
+    controllerAnnotations: List[String], hasHttpParam: Boolean, reachable: String)
+  implicit val rw: ReadWriter[SinkTriage] = macroRW
+
+  def snk = cpg.call.methodFullName("javax.script.ScriptEngine.eval:.*") ++
+    cpg.call.methodFullName("java.lang.Runtime.exec:.*") ++
+    cpg.call.methodFullName("java.lang.ProcessBuilder.start:.*")
+
+  val results = snk.map { s =>
+    val cls = s.method.typeDecl.headOption
+    val clsAnns = cls.map(_.annotation.name.l).getOrElse(Nil)
+    val methodAnns = s.method.annotation.name.l
+    val hasHttpParam = s.method.parameter.typeFullName.exists(_.contains("HttpServletRequest"))
+    val isCtrl = clsAnns.exists(a => a.contains("Controller") || a.contains("RestController"))
+    val hasMapping = methodAnns.exists(a => a.contains("Mapping"))
+
+    val reachable = if (isCtrl || hasMapping) "http"
+      else if (hasHttpParam) "http"
+      else if (cls.map(_.fullName).getOrElse("").toLowerCase.contains("cli")) "cli"
+      else if (s.method.fullName.toLowerCase.contains("install") ||
+               s.method.fullName.toLowerCase.contains("init")) "cli"
+      else "internal"
+
+    SinkTriage(s.code.take(200), s.lineNumber.map(_.toInt).getOrElse(-1),
+      s.file.name.l.headOption.getOrElse(""), s.method.fullName,
+      clsAnns.filter(a => a.contains("Controller")), hasHttpParam, reachable)
+  }.l
+
+  val byReachable = results.groupBy(_.reachable)
+  println(write(results, indent = 2))
+  println(s"\n=== SUMMARY: http=${byReachable.getOrElse("http", Nil).size} " +
+          s"internal=${byReachable.getOrElse("internal", Nil).size} " +
+          s"cli=${byReachable.getOrElse("cli", Nil).size} ===")
+}

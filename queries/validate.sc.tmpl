@@ -1,0 +1,28 @@
+// Template: validate.sc — CPG Quality Gate
+// Usage: joern --script validate.sc <cpg.bin> | python ../scripts/extract_json.py --stdin
+
+@main def main() = {
+  val totalMethods = cpg.method.l.size
+  val externalMethods = cpg.method.isExternal(true).l.size
+  val internalMethods = cpg.method.isExternal(false).l.size
+
+  val controllers = cpg.method.where(
+    _.annotation.name(".*(Controller|RestController|RequestMapping).*")
+  ).l.size
+  val endpoints = cpg.method.where(
+    _.annotation.name(".*(GetMapping|PostMapping|RequestMapping).*")
+  ).l.size
+
+  val pct = if (totalMethods > 0)
+    (externalMethods.toDouble / totalMethods * 100).round.toInt else 100
+
+  println(s"=== CPG QUALITY REPORT ===")
+  println(s"Total methods:   $totalMethods")
+  println(s"External:        $externalMethods (${pct}%)")
+  println(s"Internal:        $internalMethods (${100 - pct}%)")
+  println(s"Controllers:     $controllers")
+  println(s"Endpoints:       $endpoints")
+
+  val verdict = if (pct > 60) "REJECT" else if (pct > 40) "MARGINAL" else "PASS"
+  println(s"Verdict: $verdict")
+}

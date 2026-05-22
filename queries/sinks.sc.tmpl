@@ -1,0 +1,159 @@
+// Template: sinks.sc — Complete Sink Inventory for Blind Spot Audit
+// Usage: joern --script sinks.sc <cpg.bin> | python ../scripts/extract_json.py --stdin
+
+import io.shiftleft.semanticcpg.language._
+import upickle.default._
+
+@main def main() = {
+  case class SinkInfo(category: String, code: String, methodFullName: String,
+    line: Int, filename: String, callerMethod: String)
+  implicit val rw: ReadWriter[SinkInfo] = macroRW
+
+  // --- RCE-relevant (highest blind spot priority) ---
+  def exprSinks = cpg.call.methodFullName("javax.script.ScriptEngine.eval:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("jdk.nashorn.api.scripting.NashornScriptEngine.eval:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("org.springframework.expression.Expression.getValue:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("groovy.lang.GroovyClassLoader.parseClass:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("groovy.lang.GroovyShell.evaluate:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("org.apache.commons.jexl3.JexlExpression.evaluate:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("org.mvel2.MVEL.eval:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("ognl.Ognl.getValue:.*")
+    .map(c => SinkInfo("expression-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  def cmdSinks = cpg.call.methodFullName("java.lang.Runtime.exec:.*")
+    .map(c => SinkInfo("command-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("java.lang.ProcessBuilder.start:.*")
+    .map(c => SinkInfo("command-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  // --- Other categories ---
+  def sqlSinks = cpg.call.methodFullName("java.sql.Statement.execute.*:.*")
+    .map(c => SinkInfo("sql-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  def ssrfSinks = cpg.call.methodFullName("java.net.URL.openConnection:.*")
+    .map(c => SinkInfo("ssrf", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("org.springframework.web.client.RestTemplate.exchange:.*")
+    .map(c => SinkInfo("ssrf", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  // --- Deserialization: Java native + JSON + XML + YAML (all one category for blind spot) ---
+  def deserSinks = cpg.call.methodFullName("java.io.ObjectInputStream.readObject:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    // JSON deserialization (polymorphic → RCE if user-controlled)
+    cpg.call.methodFullName("com.alibaba.fastjson.JSON.parseObject:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("com.fasterxml.jackson.databind.ObjectMapper.readValue:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("com.google.gson.Gson.fromJson:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("flexjson.JSONDeserializer.deserialize:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    // XML deserialization
+    cpg.call.methodFullName("com.thoughtworks.xstream.XStream.fromXML:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("javax.xml.bind.Unmarshaller.unmarshal:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    // YAML deserialization (SnakeYAML Constructor → arbitrary Java types)
+    cpg.call.methodFullName("org.yaml.snakeyaml.Yaml.load:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    // Binary deserialization (Hessian, Kryo)
+    cpg.call.methodFullName("com.caucho.hessian.io.HessianInput.readObject:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("com.esotericsoftware.kryo.Kryo.readObject:.*")
+    .map(c => SinkInfo("deserialization", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  def fileSinks = cpg.call.methodFullName("java.io.FileOutputStream.<init>.*")
+    .map(c => SinkInfo("file-write", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("java.io.FileWriter.<init>.*")
+    .map(c => SinkInfo("file-write", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("java.nio.file.Files.write:.*")
+    .map(c => SinkInfo("file-write", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("java.nio.file.Files.copy:.*")
+    .map(c => SinkInfo("file-write", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  // --- JDBC connection string injection (not SQL injection) ---
+  val jdbcSinks = cpg.call.methodFullName("java.sql.DriverManager.getConnection:.*")
+    .map(c => SinkInfo("jdbc-url-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("com.alibaba.druid.pool.DruidDataSource.setUrl:.*")
+    .map(c => SinkInfo("jdbc-url-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("com.zaxxer.hikari.HikariConfig.setJdbcUrl:.*")
+    .map(c => SinkInfo("jdbc-url-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  // --- JNDI injection (lookup with user-controlled URL) ---
+  val jndiSinks = cpg.call.methodFullName("javax.naming.InitialContext.lookup:.*")
+    .map(c => SinkInfo("jndi-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l ++
+    cpg.call.methodFullName("javax.naming.Context.lookup:.*")
+    .map(c => SinkInfo("jndi-injection", c.code.take(200), c.methodFullName,
+      c.lineNumber.map(_.toInt).getOrElse(-1), c.file.name.l.headOption.getOrElse(""),
+      c.method.fullName)).l
+
+  val allSinks = exprSinks ++ cmdSinks ++ sqlSinks ++ ssrfSinks ++ deserSinks ++ fileSinks ++ jdbcSinks ++ jndiSinks
+  println(write(allSinks, indent = 2))
+}
